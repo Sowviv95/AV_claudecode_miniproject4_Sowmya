@@ -11,6 +11,7 @@ Data sources:
 Output: A markdown string with 4 required sections (see task description).
 """
 from __future__ import annotations
+import json
 import time
 
 from mcp import github_tools, db_tools
@@ -45,4 +46,20 @@ class MorningBriefWorkflow(BaseWorkflow):
         Returns:
             str: The formatted markdown brief.
         """
-        raise NotImplementedError("Task 3: implement MorningBriefWorkflow.execute()")
+        repo = self.config.GITHUB_REPO
+
+        prs = github_tools.get_open_prs(self.mcp, repo)
+        issues = github_tools.get_priority_issues(self.mcp, repo)
+        alerts = db_tools.get_overnight_alerts()
+
+        pr_text = json.dumps(prs, indent=2) if prs else "[]"
+        issue_text = json.dumps(issues, indent=2) if issues else "[]"
+        alert_text = json.dumps(alerts, indent=2) if alerts else "[]"
+
+        prompt = self._load_prompt("morning_brief.txt")
+        prompt = prompt.replace("{{PR_DATA}}", pr_text)
+        prompt = prompt.replace("{{ISSUE_DATA}}", issue_text)
+        prompt = prompt.replace("{{DB_ALERTS}}", alert_text)
+
+        response = self.mcp.ask(prompt)
+        return response
