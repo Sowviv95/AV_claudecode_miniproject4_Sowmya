@@ -67,4 +67,62 @@ class IncidentTriageWorkflow(BaseWorkflow):
         Returns:
             IncidentReport dict.
         """
-        raise NotImplementedError("Task 4: implement IncidentTriageWorkflow.execute()")
+        import sys
+
+        repo = self.config.GITHUB_REPO
+
+        # 1. 30-min error rate
+        try:
+            error_rate_30 = db_tools.get_error_rate(service_name, window_minutes=30)
+        except Exception as e:
+            print(f"WARNING: get_error_rate(30min) failed: {e}", file=sys.stderr)
+            error_rate_30 = {}
+
+        # 2. Recent commits
+        try:
+            commits = github_tools.search_recent_commits(self.mcp, repo, service_name, hours=4)
+        except Exception as e:
+            print(f"WARNING: search_recent_commits failed: {e}", file=sys.stderr)
+            commits = []
+
+        # 3. Open bugs
+        try:
+            bugs = github_tools.get_priority_issues(self.mcp, repo, labels=["bug", service_name])
+        except Exception as e:
+            print(f"WARNING: get_priority_issues failed: {e}", file=sys.stderr)
+            bugs = []
+
+        # 4. 5-min error rate (current snapshot)
+        try:
+            error_rate_5 = db_tools.get_error_rate(service_name, window_minutes=5)
+        except Exception as e:
+            print(f"WARNING: get_error_rate(5min) failed: {e}", file=sys.stderr)
+            error_rate_5 = {}
+
+        # Build prompt
+        prompt = self._load_prompt("incident_triage.txt")
+        prompt = prompt.replace("{{SERVICE_NAME}}", service_name)
+        prompt = prompt.replace("{{ERROR_RATE_30MIN}}", json.dumps(error_rate_30, indent=2))
+        prompt = prompt.replace("{{ERROR_RATE_NOW}}", json.dumps(error_rate_5, indent=2))
+        prompt = prompt.replace("{{RECENT_COMMITS}}", json.dumps(commits, indent=2))
+        prompt = prompt.replace("{{OPEN_BUGS}}", json.dumps(bugs, indent=2))
+
+        # Call Claude and parse JSON
+        raw_response = self.mcp.ask(prompt)
+        try:
+            # Strip markdown code fences if present
+            text = raw_response.strip()
+            if text.startswith("```"):
+                text = text.split("\n", 1)[1] if "\n" in text else text[3:]
+                if text.endswith("```"):
+                    text = text[:-3]
+                text = text.strip()
+            result = json.loads(text)
+            return result
+        except (json.JSONDecodeError, ValueError):
+            print(f"WARNING: Claude returned malformed JSON:\n{raw_response}", file=sys.stderr)
+            fallback = dict(ESCALATE_FALLBACK)
+            fallback["service"] = service_name
+            fallback["likely_cause"] = "Triage failed — Claude returned malformed JSON"
+            fallback["escalate"] = True
+            return fallback
